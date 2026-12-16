@@ -37,53 +37,90 @@ if (azureAd.IsConfigured)
 {
     JwtSecurityTokenHandler.DefaultMapInboundClaims = false;
 
-    var audience = string.IsNullOrWhiteSpace(azureAd.ApiAudience)
-        ? azureAd.ClientId
-        : azureAd.ApiAudience;
+    // Fail at startup, not on the first sign-in, if the map is malformed.
+    azureAd.ParseExternalUserMap();
 
-    builder.Services
-        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-        .AddJwtBearer(options =>
+    static string? HubToken(HttpContext http)
+    {
+        var accessToken = http.Request.Query["access_token"].ToString();
+        return accessToken.Length > 0 && http.Request.Path.StartsWithSegments("/hubs") ? accessToken : null;
+    }
+
+    static void Configure(
+        JwtBearerOptions options,
+        string metadataAddress,
+        string[] audiences,
+        Func<TokenValidatedContext, Task> onValidated)
+    {
+        options.MapInboundClaims = false;
+        options.MetadataAddress = metadataAddress;
+        options.TokenValidationParameters = new TokenValidationParameters
         {
-            options.MapInboundClaims = false;
-            options.MetadataAddress = azureAd.MetadataAddress;
-            options.Audience = audience;
-            options.TokenValidationParameters = new TokenValidationParameters
+            NameClaimType = "name",
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidAudiences = audiences
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
             {
-                NameClaimType = "name",
-                ValidateIssuer = true,
-                ValidateAudience = true,
-                ValidateLifetime = true,
-                // Accept app client id and optional dedicated API audience (ID vs access token).
-                ValidAudiences = string.IsNullOrWhiteSpace(azureAd.ApiAudience)
-                    ? [azureAd.ClientId]
-                    : [azureAd.ApiAudience, azureAd.ClientId]
-            };
-            options.Events = new JwtBearerEvents
+                context.Token = HubToken(context.HttpContext);
+                return Task.CompletedTask;
+            },
+            OnTokenValidated = onValidated,
+            OnAuthenticationFailed = context =>
             {
-                OnMessageReceived = context =>
-                {
-                    var accessToken = context.Request.Query["access_token"];
-                    var path = context.HttpContext.Request.Path;
-                    if (!string.IsNullOrEmpty(accessToken)
-                        && path.StartsWithSegments("/hubs"))
-                    {
-                        context.Token = accessToken;
-                    }
+                var logger = context.HttpContext.RequestServices
+                    .GetService<ILoggerFactory>()
+                    ?.CreateLogger("SGSClient.Api.Jwt");
+                logger?.LogWarning(context.Exception, "JWT authentication failed for {Path}",
+                    context.Request.Path);
+                return Task.CompletedTask;
+            }
+        };
+    }
 
-                    return Task.CompletedTask;
-                },
-                OnAuthenticationFailed = context =>
-                {
-                    var logger = context.HttpContext.RequestServices
-                        .GetService<ILoggerFactory>()
-                        ?.CreateLogger("SGSClient.Api.Jwt");
-                    logger?.LogWarning(context.Exception, "JWT authentication failed for {Path}",
-                        context.Request.Path);
-                    return Task.CompletedTask;
-                }
-            };
-        });
+    var auth = builder.Services
+        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+        .AddPolicyScheme(JwtBearerDefaults.AuthenticationScheme, null, options =>
+            options.ForwardDefaultSelector = context =>
+            {
+                if (!azureAd.IsB2CConfigured) return "External";
+                if (!azureAd.IsExternalConfigured) return "B2C";
+
+                // Unvalidated peek, only to pick the scheme; that scheme then checks signature, issuer and audience.
+                var header = context.Request.Headers.Authorization.ToString();
+                var token = header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                    ? header["Bearer ".Length..].Trim()
+                    : HubToken(context);
+                var handler = new JwtSecurityTokenHandler();
+                return token is not null
+                    && handler.CanReadToken(token)
+                    && Uri.TryCreate(handler.ReadJwtToken(token).Issuer, UriKind.Absolute, out var issuer)
+                    && issuer.Host.EndsWith(".ciamlogin.com", StringComparison.OrdinalIgnoreCase)
+                        ? "External"
+                        : "B2C";
+            });
+
+    if (azureAd.IsB2CConfigured)
+    {
+        // Accept app client id and optional dedicated API audience (ID vs access token).
+        string[] audiences = string.IsNullOrWhiteSpace(azureAd.ApiAudience)
+            ? [azureAd.ClientId]
+            : [azureAd.ApiAudience, azureAd.ClientId];
+        auth.AddJwtBearer("B2C", options => Configure(options, azureAd.MetadataAddress, audiences, _ => Task.CompletedTask));
+    }
+
+    if (azureAd.IsExternalConfigured)
+    {
+        auth.AddJwtBearer("External", options => Configure(
+            options,
+            azureAd.ExternalMetadataAddress,
+            [azureAd.ExternalClientId],
+            context => ExternalIdentity.OnTokenValidated(context, azureAd)));
+    }
 }
 else
 {

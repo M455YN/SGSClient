@@ -26,11 +26,10 @@ public sealed class MsalAuthSession : IAuthSession
             return;
         }
 
-        _msal = PublicClientApplicationBuilder
-            .Create(_settings.ClientId)
-            .WithB2CAuthority(_settings.Authority)
-            .WithRedirectUri("http://localhost")
-            .Build();
+        var builder = _settings.IsExternalConfigured
+            ? PublicClientApplicationBuilder.Create(_settings.ExternalClientId).WithAuthority(_settings.ExternalAuthority)
+            : PublicClientApplicationBuilder.Create(_settings.ClientId).WithB2CAuthority(_settings.Authority);
+        _msal = builder.WithRedirectUri("http://localhost").Build();
 
         MsalTokenCacheHelper.EnableSerialization(_msal.UserTokenCache);
     }
@@ -59,7 +58,7 @@ public sealed class MsalAuthSession : IAuthSession
         try
         {
             _authResult = await _msal
-                .AcquireTokenSilent(_settings.Scopes, account)
+                .AcquireTokenSilent(_settings.SignInScopes, account)
                 .ExecuteAsync(cancellationToken)
                 .ConfigureAwait(false);
 
@@ -102,10 +101,12 @@ public sealed class MsalAuthSession : IAuthSession
             }
 
             // ForceLogin: otherwise the system browser's B2C SSO cookie silently signs in the previous account.
-            var request = _msal.AcquireTokenInteractive(_settings.Scopes).WithPrompt(Prompt.ForceLogin);
+            var request = _msal.AcquireTokenInteractive(_settings.SignInScopes).WithPrompt(Prompt.ForceLogin);
             if (signUp)
             {
-                request = request.WithB2CAuthority(_settings.SignUpAuthority);
+                request = _settings.IsExternalConfigured
+                    ? request.WithPrompt(Prompt.Create)
+                    : request.WithB2CAuthority(_settings.SignUpAuthority);
             }
 
             if (parentWindowHandle != 0)
@@ -181,7 +182,7 @@ public sealed class MsalAuthSession : IAuthSession
         try
         {
             _authResult = await _msal
-                .AcquireTokenSilent(_settings.Scopes, account)
+                .AcquireTokenSilent(_settings.SignInScopes, account)
                 .ExecuteAsync(cancellationToken)
                 .ConfigureAwait(false);
             return PreferApiBearerToken(_authResult);
@@ -203,7 +204,7 @@ public sealed class MsalAuthSession : IAuthSession
         try
         {
             var request = _msal
-                .AcquireTokenInteractive(_settings.Scopes)
+                .AcquireTokenInteractive(_settings.SignInScopes)
                 .WithB2CAuthority(_settings.PasswordResetAuthority)
                 .WithPrompt(Prompt.SelectAccount);
 
@@ -385,7 +386,8 @@ public sealed class MsalAuthSession : IAuthSession
     /// </summary>
     private string PreferApiBearerToken(AuthenticationResult result)
     {
-        var useIdToken = string.IsNullOrWhiteSpace(_settings.ApiAudience)
+        var useIdToken = _settings.IsExternalConfigured
+            || string.IsNullOrWhiteSpace(_settings.ApiAudience)
             || !_settings.Scopes.Any(static s =>
                 s.Contains("api://", StringComparison.OrdinalIgnoreCase)
                 || s.Contains(".onmicrosoft.com/", StringComparison.OrdinalIgnoreCase)
