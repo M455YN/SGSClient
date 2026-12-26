@@ -108,7 +108,7 @@ Nowa gra zaczyna jako **szkic** i nie jest widoczna w sklepie. W przeglądzie Pa
 | Limit | Wartość |
 |-------|---------|
 | ZIP | 2 GB |
-| Rozpakowane | 4 GB |
+| Rozpakowane | 16 GB |
 | Liczba plików w archiwum | 20 000 |
 | Głębokość ścieżki | 12 |
 | Jeden plik multimedialny | 80 MB |

@@ -12,7 +12,7 @@ namespace SGSClient.Core.Packaging;
 public static partial class SgsPackageRules
 {
     public const long MaxZipBytes = 2L * 1024 * 1024 * 1024;          // 2 GB compressed
-    public const long MaxUncompressedBytes = 4L * 1024 * 1024 * 1024; // 4 GB unpacked
+    public const long MaxUncompressedBytes = 16L * 1024 * 1024 * 1024; // 16 GB unpacked
     public const int MaxEntryCount = 20_000;
     public const int MaxPathDepth = 12;
     public const int MaxEntryNameLength = 260;

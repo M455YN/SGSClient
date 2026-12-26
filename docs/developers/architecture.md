@@ -32,7 +32,7 @@ Widoki i wybieracze plików zostają w każdej powłoce osobno. Wspólne ViewMod
 
 ZIP do wysyłki **musi** zawierać `sgs-manifest.json` w korzeniu archiwum. Schemat: [`schemas/sgs-manifest.v1.json`](schemas/sgs-manifest.v1.json). Przykład: [`schemas/examples/demo-runner.sgs-manifest.json`](schemas/examples/demo-runner.sgs-manifest.json). Reguły: `src/Core/SGSClient.Core/Packaging/`. Sprawdzenie po stronie klienta: `SgsPackageRules.ValidateManifest`. Wysyłka: `POST /api/Games/uploads`.
 
-**Limity v1:** ZIP ≤ 2 GB, rozpakowany ≤ 4 GB, ≤ 20 tys. wpisów, głębokość ≤ 12, bez `..` i ścieżek bezwzględnych, plik wykonywalny zgodny z platformą.
+**Limity v1:** ZIP ≤ 2 GB, rozpakowany ≤ 16 GB, ≤ 20 tys. wpisów, głębokość ≤ 12, bez `..` i ścieżek bezwzględnych, plik wykonywalny zgodny z platformą.
 
 Dwa zapisywane pliki grafik (nie łączyć ich na serwerze):
 
