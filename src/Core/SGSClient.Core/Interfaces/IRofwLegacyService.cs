@@ -12,7 +12,7 @@ public interface IRofwLegacyService
 
     Task UpdateAchievementsAsync(RofwUpdateAchievementsRequest request, CancellationToken cancellationToken = default);
 
-    Task UpdateFaceAsync(RofwUpdateFaceRequest request, CancellationToken cancellationToken = default);
+    Task<FaceSaveResult> UpdateFaceAsync(RofwUpdateFaceRequest request, CancellationToken cancellationToken = default);
 
     Task SaveStatsAsync(RofwSaveStatsRequest request, CancellationToken cancellationToken = default);
 
@@ -25,6 +25,8 @@ public interface IRofwLegacyService
     Task UpdateSynergiesAsync(RofwUpdateSynergiesRequest request, CancellationToken cancellationToken = default);
 
     Task<RofwRankingResponse> GetRankingAsync(int offset, int take, int playerId, CancellationToken cancellationToken = default);
+
+    Task<RofwTopRunsResponse> GetTopRunsAsync(int offset, int take, int playerId, CancellationToken cancellationToken = default);
 
     Task<RofwPlayerCardResponse?> GetPlayerCardAsync(int playerId, CancellationToken cancellationToken = default);
 
