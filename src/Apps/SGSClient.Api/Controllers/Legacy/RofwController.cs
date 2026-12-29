@@ -1,32 +1,60 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
+using SGSClient.Infrastructure.Server.Services;
 using Microsoft.AspNetCore.Mvc;
 using SGSClient.Core.DTOs.Rofw;
 using SGSClient.Core.Interfaces;
 
 namespace SGSClient.Api.Controllers.Legacy;
 
-/// <summary>Compatibility routes from the previous SGSClient.Api (Realm of Five Winds).</summary>
+/// <summary>Realm of Five Winds v2. Writes require a game session.</summary>
 [ApiController]
-[AllowAnonymous]
-[Route("api/rofw")]
-[Route("rofw")]
-public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
+[Authorize(AuthenticationSchemes = "RofwSession")]
+[RequestSizeLimit(262144)]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+[EnableRateLimiting("RofwRequests")]
+[Route("rofw/v2")]
+[Route("api/rofw/v2")]
+public sealed class RofwController(IRofwLegacyService rofw, Accounts accounts, RankedRuns ranks) : ControllerBase
 {
-    [HttpGet("health")]
+    RofwLoginResponse Player => (RofwLoginResponse)HttpContext.Items[typeof(RofwLoginResponse)]!;
+
+    static bool ValidUnlocks(string value) =>
+        value is { Length: > 0 and <= 8192 } && value[0]=='S' && value[^1]=='S' &&
+        value.Split('S',StringSplitOptions.RemoveEmptyEntries).All(t =>
+            t.Length <= 5 && t.All(char.IsAsciiDigit) && int.TryParse(t,out _));
+
+    [AllowAnonymous]
+    [HttpGet("/api/rofw/health")]
+    [HttpGet("/rofw/health")]
     public IActionResult Health() => Ok(new { ok = true, database = rofw.IsConfigured });
 
-    [HttpPost("submit-score")]
-    public async Task<IActionResult> SubmitScore([FromBody] RofwScoreRequest request, CancellationToken cancellationToken)
-    {
-        if (Unavailable() is { } unavailable)
-        {
-            return unavailable;
-        }
+    [HttpGet("session")]
+    public IActionResult Session() => Ok(Player);
 
-        await rofw.SubmitScoreAsync(request, cancellationToken);
-        return Ok(new { message = "Score saved successfully!" });
+    [HttpPost("logout")]
+    public async Task<IActionResult> Logout(CancellationToken ct)
+    {
+        await accounts.Logout(Player.Token,ct);
+        return NoContent();
     }
 
+    [HttpPost("ranked/start")]
+    public async Task<IActionResult> StartRanked(StartRun request,CancellationToken ct)
+    {
+        if (request.Fractions is < 1 or > 5) return BadRequest();
+        var run = await ranks.Start(Player.Id,request,ct);
+        return run is null ? Conflict() : Ok(run);
+    }
+
+    [HttpPost("ranked/submit")]
+    public async Task<IActionResult> SubmitRanked(SubmitRun request,CancellationToken ct)
+    {
+        if (!request.Valid) return BadRequest();
+        return await ranks.Submit(Player.Id,request,ct) ? Accepted(new {pending=true}) : Conflict();
+    }
+
+    [AllowAnonymous]
     [HttpGet("get-scores")]
     public async Task<IActionResult> GetScores([FromQuery] int limit = 100, CancellationToken cancellationToken = default)
     {
@@ -44,6 +72,9 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
         [FromBody] RofwUpdateAchievementsRequest request,
         CancellationToken cancellationToken)
     {
+        if (request.PlayerId != Player.Id) return Forbid("RofwSession");
+        if (!ValidUnlocks(request.NewValue)) return BadRequest();
+        request = request with { OnlyIfLonger = true };
         if (Unavailable() is { } unavailable)
         {
             return unavailable;
@@ -56,12 +87,14 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
     [HttpPost("update-face")]
     public async Task<IActionResult> UpdateFace([FromBody] RofwUpdateFaceRequest request, CancellationToken cancellationToken)
     {
+        if (request.PlayerId != Player.Id) return Forbid("RofwSession");
         if (Unavailable() is { } unavailable)
         {
             return unavailable;
         }
 
-        return await rofw.UpdateFaceAsync(request, cancellationToken) switch
+        var result = await rofw.UpdateFaceAsync(request, cancellationToken);
+        return result switch
         {
             FaceSaveResult.Saved => Ok(new { message = "Face updated successfully!", face = request.NewFaceId }),
             FaceSaveResult.PlayerMissing => NotFound(new { error = "player_not_found" }),
@@ -73,6 +106,9 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
     [HttpPost("save-stats")]
     public async Task<IActionResult> SaveStats([FromBody] RofwSaveStatsRequest request, CancellationToken cancellationToken)
     {
+        if (request.PlayerId != Player.Id) return Forbid("RofwSession");
+        if (request.Round is < 0 or > 10000 || request.Win < 0 || request.Win > request.Round || request.Comp?.Length > 65536 ||
+            request.Fraction is not {Length: > 0 and <= 16} || request.Fraction.Any(x => x!='0' && x!='1')) return BadRequest();
         if (Unavailable() is { } unavailable)
         {
             return unavailable;
@@ -82,18 +118,7 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
         return Ok(new { message = "Stats saved successfully!" });
     }
 
-    [HttpPost("update-lp")]
-    public async Task<IActionResult> UpdateLp([FromBody] RofwUpdateLpRequest request, CancellationToken cancellationToken)
-    {
-        if (Unavailable() is { } unavailable)
-        {
-            return unavailable;
-        }
-
-        await rofw.UpdateLpAsync(request, cancellationToken);
-        return Ok(new { message = "LP updated successfully!" });
-    }
-
+    [AllowAnonymous,EnableRateLimiting("RofwLogin")]
     [HttpPost("login")]
     public async Task<IActionResult> Login([FromBody] RofwLoginRequest request, CancellationToken cancellationToken)
     {
@@ -102,10 +127,11 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
             return unavailable;
         }
 
-        var profile = await rofw.LoginAsync(request, cancellationToken);
+        var profile = await accounts.Login(request, cancellationToken);
         return profile is null ? Unauthorized() : Ok(profile);
     }
 
+    [AllowAnonymous,EnableRateLimiting("RofwLogin")]
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] RofwRegisterRequest request, CancellationToken cancellationToken)
     {
@@ -114,7 +140,7 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
             return unavailable;
         }
 
-        await rofw.RegisterAsync(request, cancellationToken);
+        if (!await accounts.Register(request,cancellationToken)) return BadRequest();
         return Ok(new { message = "Registration successful!" });
     }
 
@@ -123,6 +149,8 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
         [FromBody] RofwUpdateSynergiesRequest request,
         CancellationToken cancellationToken)
     {
+        if (request.PlayerId != Player.Id) return Forbid("RofwSession");
+        if (!ValidUnlocks(request.NewValue)) return BadRequest();
         if (Unavailable() is { } unavailable)
         {
             return unavailable;
@@ -132,6 +160,7 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
         return Ok(new { message = "Synergies updated successfully!" });
     }
 
+    [AllowAnonymous]
     [HttpGet("ranking")]
     public async Task<IActionResult> GetRanking(
         [FromQuery] int offset = 0,
@@ -147,6 +176,7 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
         return Ok(await rofw.GetRankingAsync(offset, take, playerId, cancellationToken));
     }
 
+    [AllowAnonymous]
     [HttpGet("top-runs")]
     public async Task<IActionResult> GetTopRuns(
         [FromQuery] int offset = 0,
@@ -162,6 +192,7 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
         return Ok(await rofw.GetTopRunsAsync(offset, take, playerId, cancellationToken));
     }
 
+    [AllowAnonymous]
     [HttpGet("player-card")]
     public async Task<IActionResult> GetPlayerCard([FromQuery] int id, CancellationToken cancellationToken = default)
     {
@@ -174,6 +205,7 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
         return card is null ? NotFound() : Ok(card);
     }
 
+    [AllowAnonymous]
     [HttpPost("opponents")]
     public async Task<IActionResult> GetOpponents([FromBody] RofwOpponentsRequest request, CancellationToken cancellationToken)
     {
@@ -182,24 +214,24 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
             return unavailable;
         }
 
+        var profile = HttpContext.Items[typeof(RofwLoginResponse)] as RofwLoginResponse;
+        if (request.Ranked && profile == null) return Unauthorized();
+        request = request with { PlayerId = profile?.Id ?? 0, PlayerName = profile?.Name ?? "", LP = profile?.LP ?? 0 };
         return Ok(await rofw.GetOpponentsAsync(request, cancellationToken));
     }
 
     [HttpPost("coop/ghost")]
     public async Task<IActionResult> AddCoopGhost([FromBody] RofwAddGhostRequest request, CancellationToken cancellationToken)
     {
-        if (Unavailable() is { } unavailable)
-        {
-            return unavailable;
-        }
-
-        if (request.PlayerId <= 0 || request.PartnerId <= 0 || request.PlayerId == request.PartnerId
-            || request.CurrentRound is < 1 or > 40
-            || string.IsNullOrEmpty(request.Comp) || request.Comp.Length > 65536)
-        {
+        if (request.PlayerId != Player.Id) return Forbid("RofwSession");
+        if (request.Ranked) return Forbid("RofwSession");
+        if (request.CurrentRound is < 1 or > 10000 || string.IsNullOrEmpty(request.Comp) || request.Comp.Length > 65536 || request.Version?.Length > 32) return BadRequest();
+        request = request with { Name = Player.Name, FaceId = Player.Face, LP = Player.LP };
+        if (Unavailable() is { } unavailable) return unavailable;
+        if (request.PlayerId <= 0 || request.PartnerId <= 0 || request.PlayerId == request.PartnerId ||
+            request.ThirdPlayerId < 0 || request.ThirdPlayerId == request.PlayerId || request.ThirdPlayerId == request.PartnerId ||
+            request.CurrentRound is < 1 or > 40 || request.Version?.Length > 32 || string.IsNullOrEmpty(request.Comp) || request.Comp.Length > 65536)
             return BadRequest();
-        }
-
         await rofw.AddGhostAsync(request with { Ranked = false }, cancellationToken);
         return Ok();
     }
@@ -207,13 +239,16 @@ public sealed class RofwController(IRofwLegacyService rofw) : ControllerBase
     [HttpPost("add-ghost")]
     public async Task<IActionResult> AddGhost([FromBody] RofwAddGhostRequest request, CancellationToken cancellationToken)
     {
+        if (request.PlayerId != Player.Id) return Forbid("RofwSession");
+        if (request.Ranked) return Forbid("RofwSession");
+        if (request.CurrentRound is < 1 or > 10000 || string.IsNullOrEmpty(request.Comp) || request.Comp.Length > 65536 || request.Version?.Length > 32) return BadRequest();
+        request = request with { Name = Player.Name, FaceId = Player.Face, LP = Player.LP };
         if (Unavailable() is { } unavailable)
         {
             return unavailable;
         }
 
-        // Duchy par wchodzą tylko przez coop/ghost, które sprawdza dane.
-        await rofw.AddGhostAsync(request with { PartnerId = 0 }, cancellationToken);
+        await rofw.AddGhostAsync(request with { PartnerId = 0, ThirdPlayerId = 0 }, cancellationToken);
         return Ok(new { message = "Ghost saved successfully!" });
     }
 

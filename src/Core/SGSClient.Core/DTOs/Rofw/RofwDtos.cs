@@ -1,26 +1,16 @@
-using System.ComponentModel.DataAnnotations;
-
 namespace SGSClient.Core.DTOs.Rofw;
-
-public sealed record RofwScoreRequest(string PlayerName, int Score);
 
 public sealed record RofwScoreResponse(int Id, int LP);
 
 /// <param name="OnlyIfLonger">true = nadpisz tylko, gdy nowy zapis jest dłuższy niż ten w bazie (tak robi gra).</param>
 public sealed record RofwUpdateAchievementsRequest(int PlayerId, string NewValue, bool OnlyIfLonger = false);
 
-/// <param name="NewFaceId">0–15 to portrety podstawowe, 16–31 wymagają osiągnięcia o numerze mniejszym o 16.</param>
 public sealed record RofwUpdateFaceRequest(
-    [Range(1, int.MaxValue)] int PlayerId,
-    [Range(0, 31)] int NewFaceId);
+    [param: System.ComponentModel.DataAnnotations.Range(1, int.MaxValue)] int PlayerId,
+    [property: System.Text.Json.Serialization.JsonRequired]
+    [param: System.ComponentModel.DataAnnotations.Range(0, 31)] int NewFaceId);
 
-/// <summary>Wartości odpowiadają wynikom SELECT w RofwLegacyService.UpdateFaceAsync.</summary>
-public enum FaceSaveResult
-{
-    PlayerMissing = 0,
-    Saved = 1,
-    Locked = 2
-}
+public enum FaceSaveResult { PlayerMissing = 0, Saved = 1, Locked = 2 }
 
 public sealed record RofwSaveStatsRequest(
     int PlayerId,
@@ -31,19 +21,16 @@ public sealed record RofwSaveStatsRequest(
     int Lose,
     string Fraction);
 
-public sealed record RofwUpdateLpRequest(int PlayerId, int NewLP);
-
 public sealed record RofwLoginRequest(string Username, string Password);
 
 public sealed record RofwLoginResponse(
     int Id,
     string Name,
-    string Email,
-    string Password,
     int LP,
     int Face,
     string Synergies,
-    string Achievements);
+    string Achievements,
+    string Token);
 
 public sealed record RofwRegisterRequest(string Username, string Email, string Password);
 
@@ -60,10 +47,14 @@ public sealed record RofwRankingResponse(
     string BestName,
     int BestWin);
 
+/// <summary>Jedno podejście z gry swobodnej (tabela Stats) do księgi „Najlepsi gracze” w namiocie.</summary>
+/// <param name="Fraction">Frakcje tego podejścia jako maska "01001" (kolejność Fraction.fractionType).</param>
 public sealed record RofwTopRun(string Name, int Face, int Round, int Win, string Fraction);
 
-/// <param name="PlayerPosition">Miejsce najlepszej gry zapytanego gracza, -1 gdy nie podano gracza albo nie ma gier.</param>
-/// <param name="PlayerRound">Runda z najlepszej gry gracza, -1 gdy brak.</param>
+/// <param name="Items">Podejścia, w których ktoś doszedł najdalej (runda, potem wygrane).</param>
+/// <param name="PlayerPosition">Miejsce najlepszego podejścia zapytanego gracza, -1 gdy brak.</param>
+/// <param name="PlayerRound">Runda najlepszego podejścia zapytanego gracza, -1 gdy brak.</param>
+/// <param name="PlayerFraction">Frakcje najlepszego podejścia zapytanego gracza, null gdy brak.</param>
 public sealed record RofwTopRunsResponse(
     IReadOnlyList<RofwTopRun> Items,
     int PlayerPosition,
@@ -79,17 +70,8 @@ public sealed record RofwPlayerCardResponse(
     int LP,
     string Fraction);
 
-/// <param name="Rounds">Dla ilu rund (StartRound..StartRound+Rounds-1) dobrać przeciwnika.</param>
-/// <param name="Coop">true = najpierw duchy par z AutoCoop, a dopiero potem zwykłe. Pomijane w grze rankingowej.</param>
-public sealed record RofwOpponentsRequest(
-    int PlayerId,
-    string PlayerName,
-    int LP,
-    bool Ranked,
-    int Rounds,
-    bool Coop = false,
-    int PartnerId = 0,
-    int StartRound = 0);
+/// <param name="Rounds">Dla ilu rund od StartRound dobrać przeciwnika.</param>
+public sealed record RofwOpponentsRequest(int PlayerId, string PlayerName, int LP, bool Ranked, int Rounds, bool Coop = false, int PartnerId = 0, int StartRound = 0, int ThirdPlayerId = 0);
 
 /// <param name="Found">false = brak zapisanego przeciwnika na tę rundę (gra wstawia "System").</param>
 public sealed record RofwOpponent(
@@ -106,7 +88,6 @@ public sealed record RofwOpponent(
 public sealed record RofwOpponentsResponse(IReadOnlyList<RofwOpponent> Items);
 
 /// <param name="CurrentRound">StatsManager.Round z gry; tabela liczona z niego, w kolumnie Round ląduje CurrentRound - 1.</param>
-/// <param name="PartnerId">Większe od 0 = duch pary, zapisywany w AutoCoop.</param>
 public sealed record RofwAddGhostRequest(
     int PlayerId,
     string Name,
@@ -116,4 +97,4 @@ public sealed record RofwAddGhostRequest(
     int CurrentRound,
     string Version,
     string Comp,
-    int PartnerId = 0);
+    int PartnerId = 0, int ThirdPlayerId = 0);
