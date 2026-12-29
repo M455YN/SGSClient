@@ -1,4 +1,3 @@
-using System.Text;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using SGSClient.Core.DTOs.Rofw;
@@ -18,19 +17,6 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_connectionString);
 
-    public Task SubmitScoreAsync(RofwScoreRequest request, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(
-            """
-            INSERT INTO Scores (PlayerName, Score)
-            VALUES (@playerName, @score);
-            """,
-            cmd =>
-            {
-                cmd.Parameters.AddWithValue("@playerName", request.PlayerName);
-                cmd.Parameters.AddWithValue("@score", request.Score);
-            },
-            cancellationToken);
-
     public async Task<IReadOnlyList<RofwScoreResponse>> GetScoresAsync(
         int limit,
         CancellationToken cancellationToken = default)
@@ -44,7 +30,7 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
               p.Id
             , p.LP
             FROM Players p
-            ORDER BY p.LP DESC;
+            ORDER BY p.LP DESC, p.Id ASC;
             """;
         cmd.Parameters.AddWithValue("@limit", take);
         await connection.OpenAsync(cancellationToken);
@@ -75,20 +61,15 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
             },
             cancellationToken);
 
-    public async Task<FaceSaveResult> UpdateFaceAsync(
-        RofwUpdateFaceRequest request,
-        CancellationToken cancellationToken = default)
+    public async Task<FaceSaveResult> UpdateFaceAsync(RofwUpdateFaceRequest request, CancellationToken cancellationToken = default)
     {
         if (request.NewFaceId is < 0 or > 31 || request.PlayerId <= 0)
-        {
             throw new ArgumentOutOfRangeException(nameof(request));
-        }
 
         await using var connection = Open();
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
-            UPDATE Players
-            SET Face = @face
+            UPDATE Players SET Face = @face
             WHERE Id = @playerId
               AND (@face < 16 OR CHARINDEX(@marker, COALESCE(Achievements, '')) > 0);
             IF @@ROWCOUNT = 1 SELECT 1;
@@ -99,9 +80,8 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
         cmd.Parameters.AddWithValue("@face", request.NewFaceId);
         cmd.Parameters.AddWithValue("@marker", $"S{request.NewFaceId - 16}S");
         await connection.OpenAsync(cancellationToken);
-        var result = await cmd.ExecuteScalarAsync(cancellationToken)
-            ?? throw new InvalidOperationException("Missing face update result.");
-        return (FaceSaveResult)(int)result;
+        return (FaceSaveResult)(int)(await cmd.ExecuteScalarAsync(cancellationToken)
+            ?? throw new InvalidOperationException("Missing face update result."));
     }
 
     public Task SaveStatsAsync(RofwSaveStatsRequest request, CancellationToken cancellationToken = default) =>
@@ -119,75 +99,6 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
                 cmd.Parameters.AddWithValue("@win", request.Win);
                 cmd.Parameters.AddWithValue("@lose", request.Lose);
                 cmd.Parameters.AddWithValue("@fraction", (object?)request.Fraction ?? DBNull.Value);
-            },
-            cancellationToken);
-
-    public Task UpdateLpAsync(RofwUpdateLpRequest request, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(
-            """
-            UPDATE Players
-            SET LP = @lp
-            WHERE Id = @playerId;
-            """,
-            cmd =>
-            {
-                cmd.Parameters.AddWithValue("@lp", request.NewLP);
-                cmd.Parameters.AddWithValue("@playerId", request.PlayerId);
-            },
-            cancellationToken);
-
-    public async Task<RofwLoginResponse?> LoginAsync(
-        RofwLoginRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        await using var connection = Open();
-        await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT
-              p.Id
-            , p.Name
-            , p.Email
-            , p.Password
-            , p.LP
-            , p.Face
-            , p.Synergies
-            , p.Achievements
-            FROM Players p
-            WHERE p.Name = @name AND p.Password = @password;
-            """;
-        cmd.Parameters.AddWithValue("@name", request.Username);
-        cmd.Parameters.AddWithValue("@password", request.Password);
-        await connection.OpenAsync(cancellationToken);
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return null;
-        }
-
-        return new RofwLoginResponse(
-            reader.GetInt32(0),
-            reader.IsDBNull(1) ? "" : reader.GetString(1),
-            reader.IsDBNull(2) ? "" : reader.GetString(2),
-            reader.IsDBNull(3) ? "" : reader.GetString(3),
-            reader.IsDBNull(4) ? 0 : reader.GetInt32(4),
-            reader.IsDBNull(5) ? 0 : reader.GetInt32(5),
-            reader.IsDBNull(6) ? "" : reader.GetString(6),
-            reader.IsDBNull(7) ? "" : reader.GetString(7));
-    }
-
-    public Task RegisterAsync(RofwRegisterRequest request, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(
-            """
-            INSERT INTO Players (Name, Email, Password, LP, Face, Synergies, Achievements)
-            VALUES (@name, @email, @password, 0, 0, @synergies, @achievements);
-            """,
-            cmd =>
-            {
-                cmd.Parameters.AddWithValue("@name", request.Username);
-                cmd.Parameters.AddWithValue("@email", request.Email);
-                cmd.Parameters.AddWithValue("@password", request.Password);
-                cmd.Parameters.AddWithValue("@synergies", "S");
-                cmd.Parameters.AddWithValue("@achievements", "S");
             },
             cancellationToken);
 
@@ -225,7 +136,7 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
             cmd.CommandText = """
                 SELECT Id
                 FROM Players
-                ORDER BY LP DESC
+                ORDER BY LP DESC, Id ASC
                 OFFSET @offset ROWS FETCH NEXT @take ROWS ONLY;
                 """;
             cmd.Parameters.AddWithValue("@offset", offset);
@@ -243,7 +154,7 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
             await using var cmd = connection.CreateCommand();
             cmd.CommandText = """
                 WITH RankedPlayers AS (
-                    SELECT Id, ROW_NUMBER() OVER (ORDER BY LP DESC) AS Position
+                    SELECT Id, ROW_NUMBER() OVER (ORDER BY LP DESC, Id ASC) AS Position
                     FROM Players
                 )
                 SELECT Position
@@ -327,7 +238,7 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
                     SELECT TOP 1 Round, Win, Fraction
                     FROM Stats
                     WHERE PlayerId = @playerId
-                    ORDER BY Round DESC, Win DESC;
+                    ORDER BY Round DESC, Win DESC, Id DESC;
                     """;
                 cmd.Parameters.AddWithValue("@playerId", playerId);
                 await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -400,62 +311,52 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
         RofwOpponentsRequest request,
         CancellationToken cancellationToken = default)
     {
-        const string columns = "Id, Version, Name, FaceId, LP, PlayerId, Comp, Round";
-        var start = Math.Clamp(request.StartRound, 0, 1_000_000);
+        var start = Math.Clamp(request.StartRound, 0, 1000000);
         var rounds = Math.Clamp(request.Rounds, 0, 40);
         var items = new List<RofwOpponent>(rounds);
 
         await using var connection = Open();
         await connection.OpenAsync(cancellationToken);
-        if (rounds == 0)
-        {
-            return new RofwOpponentsResponse(items);
-        }
 
-        // Jedno zapytanie na rundę, wszystkie w jednym poleceniu: jeden przejazd do bazy zamiast nawet 40.
+        if (rounds == 0) return new RofwOpponentsResponse(items);
         await using var cmd = connection.CreateCommand();
-        var sql = new StringBuilder();
+        var batch = new System.Text.StringBuilder();
+        const string fields = "Id, Version, Name, FaceId, LP, PlayerId, Comp, Round";
+        const string teamFilter = """
+            PlayerId NOT IN (@playerId,@partner,@third) AND PartnerId NOT IN (@playerId,@partner,@third)
+            AND ((@third = 0 AND ThirdPlayerId IS NULL) OR
+                 (@third > 0 AND ThirdPlayerId NOT IN (@playerId,@partner,@third)))
+            """;
+        // Table names are allow-listed by AutoTable. All player input is parameterized.
         for (var round = start; round < start + rounds; round++)
         {
-            // Nazwa tabeli pochodzi tylko z AutoTable (stała lista), a runda to int; reszta requestu idzie parametrami.
             var table = AutoTable(request.LP, round, request.Ranked);
-            var source = $"FROM {table} WHERE Round = {round} AND Name <> @playerName AND PlayerId <> @playerId";
+            var filter = $"FROM {table} WHERE Round = {round} AND Name <> @playerName AND PlayerId <> @playerId";
             if (request.Ranked)
-            {
-                sql.AppendLine($"SELECT TOP 1 * FROM (SELECT TOP 15 {columns} {source} ORDER BY ABS(LP - @lp)) AS candidates ORDER BY NEWID();");
-            }
+                batch.AppendLine($"SELECT TOP 1 * FROM (SELECT TOP 15 {fields} {filter} ORDER BY ABS(LP - @lp)) AS candidates ORDER BY NEWID();");
             else if (request.Coop)
-            {
-                sql.AppendLine($"""
+                batch.AppendLine($"""
                     IF EXISTS (SELECT 1 FROM AutoCoop WHERE Round = {round}
-                        AND PlayerId NOT IN (@playerId,@partner) AND PartnerId NOT IN (@playerId,@partner))
-                        SELECT TOP 1 {columns} FROM AutoCoop WHERE Round = {round}
-                            AND PlayerId NOT IN (@playerId,@partner) AND PartnerId NOT IN (@playerId,@partner)
+                        AND {teamFilter})
+                        SELECT TOP 1 {fields} FROM AutoCoop WHERE Round = {round}
+                            AND {teamFilter}
                             ORDER BY NEWID();
                     ELSE
-                        SELECT TOP 1 {columns} {source} AND PlayerId <> @partner ORDER BY NEWID();
+                        SELECT TOP 1 {fields} {filter} AND PlayerId NOT IN (@partner,@third) ORDER BY NEWID();
                     """);
-            }
             else
-            {
-                sql.AppendLine($"SELECT TOP 1 {columns} {source} ORDER BY NEWID();");
-            }
+                batch.AppendLine($"SELECT TOP 1 {fields} {filter} ORDER BY NEWID();");
         }
-
-        cmd.CommandText = sql.ToString();
+        cmd.CommandText = batch.ToString();
         cmd.Parameters.AddWithValue("@playerName", request.PlayerName ?? "");
         cmd.Parameters.AddWithValue("@playerId", request.PlayerId);
         cmd.Parameters.AddWithValue("@partner", request.PartnerId);
+        cmd.Parameters.AddWithValue("@third", request.ThirdPlayerId);
         cmd.Parameters.AddWithValue("@lp", request.LP);
-
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         for (var round = 0; round < rounds; round++)
         {
-            if (round > 0)
-            {
-                await reader.NextResultAsync(cancellationToken);
-            }
-
+            if (round > 0) await reader.NextResultAsync(cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
                 items.Add(new RofwOpponent(
@@ -480,23 +381,21 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
 
     public Task AddGhostAsync(RofwAddGhostRequest request, CancellationToken cancellationToken = default) =>
         ExecuteAsync(
-            request.PartnerId > 0
-                ? """
-                  INSERT INTO AutoCoop (Version, Name, FaceId, Date, LP, PlayerId, PartnerId, Comp, Round)
-                  VALUES (@version, @name, @faceId, @date, @lp, @playerId, @partner, @comp, @round);
-                  """
-                : $"""
-                  INSERT INTO {AutoTable(request.LP, request.CurrentRound, request.Ranked)}
-                      (Version, Name, FaceId, Date, LP, PlayerId, Comp, Round)
-                  VALUES (@version, @name, @faceId, @date, @lp, @playerId, @comp, @round);
-                  """,
+            request.PartnerId > 0 ? """
+            INSERT INTO AutoCoop (Version, Name, FaceId, Date, LP, PlayerId, PartnerId, ThirdPlayerId, Comp, Round)
+            VALUES (@version, @name, @faceId, @date, @lp, @playerId, @partner, NULLIF(@third, 0), @comp, @round);
+            """ : $"""
+            INSERT INTO {AutoTable(request.LP, request.CurrentRound, request.Ranked)}
+                (Version, Name, FaceId, Date, LP, PlayerId, Comp, Round)
+            VALUES (@version, @name, @faceId, @date, @lp, @playerId, @comp, @round);
+            """,
             cmd =>
             {
                 if (request.PartnerId > 0)
                 {
                     cmd.Parameters.AddWithValue("@partner", request.PartnerId);
+                    cmd.Parameters.AddWithValue("@third", request.ThirdPlayerId);
                 }
-
                 cmd.Parameters.AddWithValue("@version", request.Version ?? "");
                 cmd.Parameters.AddWithValue("@name", request.Name ?? "");
                 cmd.Parameters.AddWithValue("@faceId", request.FaceId);

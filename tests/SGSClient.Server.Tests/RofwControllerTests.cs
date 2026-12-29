@@ -1,5 +1,12 @@
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using SGSClient.Infrastructure.Server.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -21,10 +28,18 @@ public sealed class RofwControllerTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddControllers().AddApplicationPart(typeof(RofwController).Assembly);
         builder.Services.AddSingleton((IRofwLegacyService)(object)_rofw);
+        builder.Services.AddSingleton<Accounts>();
+        builder.Services.AddSingleton<RankedRuns>();
+        builder.Services.AddSingleton<IPasswordHasher<string>, PasswordHasher<string>>();
+        builder.Services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, SessionStub>("RofwSession", null);
+        builder.Services.AddAuthorization();
         _app = builder.Build();
+        _app.UseAuthentication();
+        _app.UseAuthorization();
         _app.MapControllers();
         await _app.StartAsync();
         _http = new HttpClient { BaseAddress = new Uri(_app.Urls.Single()) };
+        _http.DefaultRequestHeaders.Add("X-Test-Player", "1");
     }
 
     public async Task DisposeAsync()
@@ -34,14 +49,14 @@ public sealed class RofwControllerTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("/api/rofw/update-face", 1, 0, true, FaceSaveResult.Saved, 200, "\"face\":0")]
-    [InlineData("/rofw/update-face", 1, 31, true, FaceSaveResult.Saved, 200, "\"face\":31")]
-    [InlineData("/api/rofw/update-face", 1, 16, true, FaceSaveResult.Locked, 403, "face_locked")]
-    [InlineData("/api/rofw/update-face", 9, 1, true, FaceSaveResult.PlayerMissing, 404, "player_not_found")]
-    [InlineData("/api/rofw/update-face", 1, 32, true, FaceSaveResult.Saved, 400, "NewFaceId")]
-    [InlineData("/api/rofw/update-face", 1, -1, true, FaceSaveResult.Saved, 400, "NewFaceId")]
-    [InlineData("/api/rofw/update-face", 0, 1, true, FaceSaveResult.Saved, 400, "PlayerId")]
-    [InlineData("/api/rofw/update-face", 1, 1, false, FaceSaveResult.Saved, 503, "not configured")]
+    [InlineData("/api/rofw/v2/update-face", 1, 0, true, FaceSaveResult.Saved, 200, "\"face\":0")]
+    [InlineData("/rofw/v2/update-face", 1, 31, true, FaceSaveResult.Saved, 200, "\"face\":31")]
+    [InlineData("/api/rofw/v2/update-face", 1, 16, true, FaceSaveResult.Locked, 403, "face_locked")]
+    [InlineData("/api/rofw/v2/update-face", 1, 1, true, FaceSaveResult.PlayerMissing, 404, "player_not_found")]
+    [InlineData("/api/rofw/v2/update-face", 1, 32, true, FaceSaveResult.Saved, 400, "NewFaceId")]
+    [InlineData("/api/rofw/v2/update-face", 1, -1, true, FaceSaveResult.Saved, 400, "NewFaceId")]
+    [InlineData("/api/rofw/v2/update-face", 0, 1, true, FaceSaveResult.Saved, 400, "PlayerId")]
+    [InlineData("/api/rofw/v2/update-face", 1, 1, false, FaceSaveResult.Saved, 503, "not configured")]
     public async Task UpdateFace_MapsEveryOutcomeToItsStatus(
         string path, int playerId, int newFaceId, bool configured, FaceSaveResult result, int status, string body)
     {
@@ -67,8 +82,8 @@ public sealed class RofwControllerTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("/api/rofw/top-runs", 0, 12, 0)]
-    [InlineData("/rofw/top-runs?offset=5&take=3&playerId=7", 5, 3, 7)]
+    [InlineData("/api/rofw/v2/top-runs", 0, 12, 0)]
+    [InlineData("/rofw/v2/top-runs?offset=5&take=3&playerId=7", 5, 3, 7)]
     public async Task TopRuns_PassesPagingAndReturnsItems(string path, int offset, int take, int playerId)
     {
         var body = await _http.GetStringAsync(path);
@@ -82,18 +97,18 @@ public sealed class RofwControllerTests : IAsyncLifetime
     public async Task Opponents_AcceptsARequestWithoutTheCoopFields()
     {
         using var response = await _http.PostAsJsonAsync(
-            "/api/rofw/opponents", new { PlayerId = 1, PlayerName = "A", LP = 0, Ranked = false, Rounds = 3 });
+            "/api/rofw/v2/opponents", new { PlayerId = 1, PlayerName = "A", LP = 0, Ranked = false, Rounds = 3 });
 
         Assert.Equal(200, (int)response.StatusCode);
-        Assert.Equal(new RofwOpponentsRequest(1, "A", 0, false, 3, Coop: false, PartnerId: 0, StartRound: 0), _rofw.Args[0]);
+        Assert.Equal(new RofwOpponentsRequest(1, "A", 500, false, 3, Coop: false, PartnerId: 0, StartRound: 0), _rofw.Args[0]);
     }
 
     [Theory]
     [InlineData(1, 2, 1, 1, 200)]
     [InlineData(1, 2, 40, 65536, 200)]
-    [InlineData(0, 2, 1, 1, 400)]
+    [InlineData(0, 2, 1, 1, 403)]
     [InlineData(1, 0, 1, 1, 400)]
-    [InlineData(2, 2, 1, 1, 400)]
+    [InlineData(1, 1, 1, 1, 400)]
     [InlineData(1, 2, 0, 1, 400)]
     [InlineData(1, 2, 41, 1, 400)]
     [InlineData(1, 2, 1, 0, 400)]
@@ -101,9 +116,9 @@ public sealed class RofwControllerTests : IAsyncLifetime
     public async Task CoopGhost_SavesOnlyValidPairsAndNeverAsRanked(
         int playerId, int partnerId, int round, int compLength, int status)
     {
-        var ghost = new RofwAddGhostRequest(playerId, "A", 0, 500, true, round, "1", new string('x', compLength), partnerId);
+        var ghost = new RofwAddGhostRequest(playerId, "A", 0, 500, false, round, "1", new string('x', compLength), partnerId);
 
-        using var response = await _http.PostAsJsonAsync("/api/rofw/coop/ghost", ghost);
+        using var response = await _http.PostAsJsonAsync("/api/rofw/v2/coop/ghost", ghost);
 
         Assert.Equal(status, (int)response.StatusCode);
         Assert.Equal(status == 200 ? ghost with { Ranked = false } : null, _rofw.Args.FirstOrDefault());
@@ -112,12 +127,71 @@ public sealed class RofwControllerTests : IAsyncLifetime
     [Fact]
     public async Task AddGhost_IgnoresPartnerId()
     {
-        var ghost = new RofwAddGhostRequest(1, "A", 0, 500, true, 1, "1", "x", PartnerId: 2);
+        var ghost = new RofwAddGhostRequest(1, "ignored", 0, 0, false, 1, "1", "x", PartnerId: 2);
 
-        using var response = await _http.PostAsJsonAsync("/api/rofw/add-ghost", ghost);
+        using var response = await _http.PostAsJsonAsync("/api/rofw/v2/add-ghost", ghost);
 
         Assert.Equal(200, (int)response.StatusCode);
-        Assert.Equal(ghost with { PartnerId = 0 }, _rofw.Args[0]);
+        Assert.Equal(ghost with { PartnerId = 0, Name = "A", LP = 500 }, _rofw.Args[0]);
+    }
+
+    [Theory]
+    [InlineData("/api/rofw/v2/login")]
+    [InlineData("/rofw/v2/login")]
+    public async Task Login_IsPublicAndRoutedEvenWhenDatabaseIsDisabled(string path)
+    {
+        _http.DefaultRequestHeaders.Clear();
+        _rofw.Configured = false;
+        using var result = await _http.PostAsJsonAsync(path, new { Username = "test", Password = "" });
+        Assert.Equal(503, (int)result.StatusCode);
+    }
+
+    [Fact]
+    public async Task Session_RequiresGameIdentity()
+    {
+        _http.DefaultRequestHeaders.Clear();
+        using var result = await _http.GetAsync("/api/rofw/v2/session");
+        Assert.Equal(401, (int)result.StatusCode);
+    }
+
+    [Fact]
+    public async Task Write_RejectsAnotherPlayer()
+    {
+        using var result = await _http.PostAsJsonAsync("/api/rofw/v2/update-face", new { PlayerId = 9, NewFaceId = 1 });
+        Assert.Equal(403, (int)result.StatusCode);
+        Assert.Empty(_rofw.Args);
+    }
+
+    [Theory]
+    [InlineData("update-lp")]
+    [InlineData("submit-score")]
+    [InlineData("login")]
+    public async Task LegacyWrites_AreRetired(string action)
+    {
+        using var result = await _http.PostAsJsonAsync("/api/rofw/" + action, new { });
+        Assert.Equal(404, (int)result.StatusCode);
+    }
+
+    [Fact]
+    public async Task RankedGhost_CannotBeUploadedByClient()
+    {
+        var ghost = new RofwAddGhostRequest(1, "A", 0, 500, true, 1, "1", "x");
+        using var result = await _http.PostAsJsonAsync("/api/rofw/v2/add-ghost", ghost);
+        Assert.Equal(403, (int)result.StatusCode);
+        Assert.Empty(_rofw.Args);
+    }
+
+    public sealed class SessionStub(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            if (!Request.Headers.ContainsKey("X-Test-Player"))
+                return Task.FromResult(AuthenticateResult.NoResult());
+            Context.Items[typeof(RofwLoginResponse)] = new RofwLoginResponse(1, "A", 500, 0, "S", "S", "");
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(Scheme.Name));
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name)));
+        }
     }
 
     public class RofwStub : DispatchProxy

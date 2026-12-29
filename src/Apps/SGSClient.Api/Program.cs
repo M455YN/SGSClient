@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using SGSClient.Api.Auth;
+using SGSClient.Infrastructure.Server.Services;
+using Microsoft.AspNetCore.Identity;
 using SGSClient.Api.Hubs;
 using SGSClient.Core.Configuration;
 using SGSClient.Core.Interfaces;
@@ -20,7 +22,25 @@ builder.Services.Configure<AdminSettings>(builder.Configuration.GetSection(Admin
 builder.Services.Configure<MaintenanceSettings>(builder.Configuration.GetSection(MaintenanceSettings.SectionName));
 var azureAd = builder.Configuration.GetSection(AzureAdSettings.SectionName).Get<AzureAdSettings>() ?? new AzureAdSettings();
 
+// Offline ROFW administration never starts the web host or initializes the SGS database.
+var rofwHasher = new PasswordHasher<string>(Options.Create(new PasswordHasherOptions { IterationCount = 220000 }));
+if (args is ["--rofw-migrate-passwords"])
+{
+    await new Accounts(builder.Configuration, rofwHasher).Migrate();
+    return;
+}
+if (args.FirstOrDefault() == "rofw-review")
+{
+    await new RankedRuns(new Accounts(builder.Configuration, rofwHasher)).Review(args);
+    return;
+}
+
 builder.Services.AddControllers();
+builder.Services.AddSingleton<Accounts>();
+builder.Services.AddSingleton<RankedRuns>();
+builder.Services.AddSingleton<IPasswordHasher<string>>(rofwHasher);
+builder.Services.AddAuthentication()
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, RofwSessionHandler>("RofwSession", null);
 builder.Services.AddSignalR();
 builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
 {
@@ -87,6 +107,10 @@ if (azureAd.IsConfigured)
         .AddPolicyScheme(JwtBearerDefaults.AuthenticationScheme, null, options =>
             options.ForwardDefaultSelector = context =>
             {
+                // Game session tokens must not enter the JWT parser or its failure logs.
+                if (context.GetEndpoint()?.Metadata.GetMetadata<Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor>()
+                    ?.ControllerTypeInfo.AsType() == typeof(SGSClient.Api.Controllers.Legacy.RofwController))
+                    return "RofwSession";
                 if (!azureAd.IsB2CConfigured) return "External";
                 if (!azureAd.IsExternalConfigured) return "B2C";
 
@@ -154,6 +178,11 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    static RateLimitPartition<string> PerIp(HttpContext context, string prefix, int count) =>
+        RateLimitPartition.GetFixedWindowLimiter(prefix + context.Connection.RemoteIpAddress, _ =>
+            new FixedWindowRateLimiterOptions { PermitLimit = count, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 });
+    options.AddPolicy("RofwLogin", context => PerIp(context, "login:", 12));
+    options.AddPolicy("RofwRequests", context => PerIp(context, "rofw:", 360));
     // One package at a time: each is copied to disk (up to 2 GB) before it is checked, and two uploads of a new
     // symbol raced past the owner check. The limiter runs before the body is read, so waiting uploads use no disk.
     options.AddConcurrencyLimiter(SGSClient.Api.Controllers.GamesController.PackageUploadPolicy, limiter =>
@@ -177,6 +206,20 @@ var app = builder.Build();
 await SgsServerDbInitializer.InitializeAsync(app.Services);
 
 app.UseForwardedHeaders();
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path;
+    if (path.StartsWithSegments("/api/rofw/v2") || path.StartsWithSegments("/rofw/v2"))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (!context.Request.IsHttps)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+    }
+    await next();
+});
 
 var httpsRedirect = app.Configuration.GetValue("HttpsRedirection:Enabled", app.Environment.IsDevelopment());
 if (httpsRedirect)
