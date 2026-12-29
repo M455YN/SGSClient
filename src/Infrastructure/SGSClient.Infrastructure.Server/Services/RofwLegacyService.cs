@@ -372,7 +372,7 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
             }
             else
             {
-                items.Add(new RofwOpponent(false, 0, "", "", 0, 0, 0, "", start + round));
+                items.Add(new RofwOpponent(false, 0, "", "", 0, 0, 0, "", round));
             }
         }
 
