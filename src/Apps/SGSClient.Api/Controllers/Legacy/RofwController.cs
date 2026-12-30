@@ -51,7 +51,9 @@ public sealed class RofwController(IRofwLegacyService rofw, Accounts accounts, R
     public async Task<IActionResult> SubmitRanked(SubmitRun request,CancellationToken ct)
     {
         if (!request.Valid) return BadRequest();
-        return await ranks.Submit(Player.Id,request,ct) ? Accepted(new {pending=true}) : Conflict();
+        var result = await ranks.Submit(Player.Id, request, ct);
+        if (result == null) return Conflict();
+        return result.Pending ? Accepted(result) : Ok(result);
     }
 
     [AllowAnonymous]
