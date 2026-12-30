@@ -1,7 +1,13 @@
 using Microsoft.Data.SqlClient;
 namespace SGSClient.Infrastructure.Server.Services;
 
-public sealed record StartRun(Guid RunId, int Fractions, int ShopSeed = 0);
+public sealed record StartRun(Guid RunId, int Fractions, int ShopSeed = 0, string? FractionMask = null)
+{
+    // Older clients only sent the number of factions.
+    public bool HasValidSelection() => Fractions is >= 1 and <= 5 &&
+        (FractionMask is null || FractionMask.Length == 5 &&
+         FractionMask.All(c => c is '0' or '1') && FractionMask.Count(c => c == '1') == Fractions);
+}
 public sealed record Settlement(Guid RunId, bool Pending, int LpBefore, int LpAfter, int CurrentLp);
 public sealed record SubmitRun(Guid RunId, int Wins, int Rounds, bool Risk, bool Abandoned,
     string? RoundLog = null, int ShopSeed = 0)
@@ -40,7 +46,7 @@ public sealed class RankedRuns(Accounts accounts)
 {
     public async Task<StartRun?> Start(int player, StartRun request, CancellationToken ct)
     {
-        if(request.RunId==Guid.Empty) return null;
+        if(request.RunId==Guid.Empty || !request.HasValidSelection()) return null;
         await using var db=accounts.Open();
         await db.OpenAsync(ct);
         using var tx=db.BeginTransaction(System.Data.IsolationLevel.Serializable);
@@ -50,12 +56,13 @@ public sealed class RankedRuns(Accounts accounts)
             IF NOT EXISTS(SELECT 1 FROM RankedRuns WITH(UPDLOCK) WHERE PlayerId=@p AND Submitted IS NULL)
             AND NOT EXISTS(SELECT 1 FROM RankedRuns WITH(UPDLOCK) WHERE RunId=@r)
             AND (SELECT COUNT(*) FROM RankedRuns WHERE PlayerId=@p AND Started>DATEADD(day,-1,SYSUTCDATETIME())) < 100
-                INSERT RankedRuns(RunId,PlayerId,Fractions,ShopSeed) VALUES(@r,@p,@f,@seed);
+                INSERT RankedRuns(RunId,PlayerId,Fractions,ShopSeed,FractionMask) VALUES(@r,@p,@f,@seed,@mask);
             SELECT RunId,Fractions,ISNULL(ShopSeed,0) FROM RankedRuns WHERE PlayerId=@p AND Submitted IS NULL;
             """;
         cmd.Parameters.AddWithValue("@p",player);
         cmd.Parameters.AddWithValue("@r",request.RunId);
         cmd.Parameters.AddWithValue("@f",request.Fractions);
+        cmd.Parameters.Add("@mask", System.Data.SqlDbType.VarChar, 5).Value = (object?)request.FractionMask ?? DBNull.Value;
         cmd.Parameters.AddWithValue("@seed",System.Security.Cryptography.RandomNumberGenerator.GetInt32(1,int.MaxValue));
         StartRun? active=null;
         await using (var row=await cmd.ExecuteReaderAsync(ct))

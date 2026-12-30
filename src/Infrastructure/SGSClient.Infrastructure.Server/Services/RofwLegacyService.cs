@@ -282,11 +282,20 @@ public sealed class RofwLegacyService(IConfiguration configuration) : IRofwLegac
             , (SELECT ROUND(AVG(CAST(s.Win AS float)), 1)
                FROM Stats s
                WHERE s.PlayerId = p.Id AND (s.Round - s.Win != 0 OR s.Lose = 3)) AS AvgWin
-            , (SELECT TOP 1 s.Fraction
-               FROM Stats s
-               WHERE s.PlayerId = p.Id
-               GROUP BY s.Fraction
-               ORDER BY COUNT(*) DESC) AS Fraction
+            , (SELECT TOP 1 games.Mask
+               FROM (
+                   SELECT RTRIM(s.Fraction) AS Mask
+                   FROM Stats s WHERE s.PlayerId = @playerId
+                   UNION ALL
+                   SELECT r.FractionMask
+                   FROM RankedRuns r
+                   WHERE r.PlayerId = @playerId AND r.Reviewed IS NOT NULL
+                     AND r.Submitted IS NOT NULL AND r.Rounds > 0
+               ) games
+               WHERE LEN(games.Mask) = 5 AND games.Mask NOT LIKE '%[^01]%'
+                 AND games.Mask <> '00000'
+               GROUP BY games.Mask
+               ORDER BY COUNT_BIG(*) DESC, games.Mask ASC) AS Fraction
             FROM Players p
             WHERE p.Id = @playerId;
             """;

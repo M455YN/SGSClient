@@ -1,6 +1,8 @@
 -- Apply to the ROFW database before deploying this version. All legacy rows keep a NULL seed.
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
+IF COL_LENGTH('dbo.RankedRuns','FractionMask') IS NULL
+    ALTER TABLE dbo.RankedRuns ADD FractionMask varchar(5) NULL;
 IF COL_LENGTH('dbo.RankedRuns','ShopSeed') IS NULL
     ALTER TABLE dbo.RankedRuns ADD ShopSeed int NULL, RoundLog varchar(max) NULL,
         ReviewReason varchar(32) NULL;
